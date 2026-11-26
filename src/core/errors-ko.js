@@ -23,6 +23,54 @@ const topic = (name) => `${name}${hasBatchim(name) ? '은' : '는'}`;
 // 파이썬에 처음부터 있는 종류의 이름. 여기에 없으면 아이가 만든 클래스로 본다.
 const BUILTIN_TYPES = new Set(['str', 'int', 'float', 'bool', 'list', 'dict', 'tuple', 'set', 'NoneType', 'range', 'function', 'module', 'Turtle', 'method', 'builtin_function_or_method', 'type']);
 
+/** 여는 괄호(open 자리)와 짝이 맞는 닫는 괄호의 자리. 따옴표 안은 건너뛴다. 없으면 -1. */
+function closeOf(code, open) {
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < code.length; i++) {
+    const ch = code[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (ch === '\n') return -1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return i;
+    else if (ch === '\n') return -1;
+  }
+  return -1;
+}
+/** 오류 글(text) 가운데 코드 줄만. 파이썬의 안내 줄(File "main.py" ..., ^^^, 오류 이름)은 뺀다. */
+const codeLines = (text) => text.split('\n').filter((line) => /^\s{4}\S/.test(line) && !/^\s*[~^]+\s*$/.test(line)).join('\n');
+/** str( ) 안에서 글자를 더하고 있다: str(분 + "분은"). str( )로 식 전체를 감싼 경우다. */
+function wrapsJoin(code) {
+  for (const found of code.matchAll(/\bstr\s*\(/g)) {
+    const open = found.index + found[0].length - 1;
+    const close = closeOf(code, open);
+    if (close < 0) continue;
+    const inside = code.slice(open + 1, close);
+    if (/["']/.test(inside) && /\+/.test(inside.replace(/"[^"]*"|'[^']*'/g, '""'))) return true;
+  }
+  return false;
+}
+/** print( )의 괄호를 닫은 뒤에도 같은 줄에 무언가 더 있다: print("i") * i, print(가), (나) */
+function printClosedEarly(code) {
+  for (const found of code.matchAll(/\bprint\s*\(/g)) {
+    const open = found.index + found[0].length - 1;
+    const close = closeOf(code, open);
+    if (close < 0) continue;
+    // 닫는 괄호만 더 있으면(print(3))) 괄호가 하나 많은 것뿐이다.
+    const rest = code.slice(close + 1).split('\n')[0].replace(/[)\s]/g, '');
+    if (rest && !rest.startsWith('#')) return true;
+  }
+  return false;
+}
+/** 따옴표로 감싼 이름이 계산에 쓰였다: "i" * "j", str(i) * "j". 이름표를 따옴표로 감싼 것 같다. */
+// 영어 이름만 본다. 따옴표 안의 한글 낱말("시간")은 정말 글자로 쓴 경우가 많다.
+const NAME = '[A-Za-z_][A-Za-z0-9_]*';
+const quotedInCalc = (code) => new RegExp(`(["'])(${NAME})\\1\\s*[-*/%]|[-*/%]\\s*(["'])(${NAME})\\3`).exec(code);
+
 export function explain(error, knows = {}) {
   const { type, message } = error;
   const text = error.text ?? '';
@@ -64,6 +112,7 @@ export function explain(error, knows = {}) {
     if (/'\[' was never closed/.test(message)) return '여는 대괄호 [ 를 닫지 않았어요. 닫는 대괄호 ] 를 써요.';
     if (/was never closed/.test(message)) return '여는 괄호를 닫지 않았어요. 닫는 괄호 )를 써요.';
     if (/unmatched '\]'/.test(message)) return '닫는 대괄호 ] 가 하나 더 많아요.';
+    if (/unmatched '\)'/.test(message) && printClosedEarly(codeLines(text))) return 'print( )의 괄호가 중간에서 닫혔어요. 내보낼 것을 모두 print 괄호 안에 넣고, 닫는 괄호는 맨 끝에 써요.';
     if (/unmatched '\)'/.test(message)) return '닫는 괄호가 하나 더 많아요.';
     if (/unterminated string/.test(message)) return '따옴표를 닫지 않았어요. 글자 끝에도 따옴표를 써요.';
     if (/invalid character/.test(message)) return '코드 자리에 쓸 수 없는 글자가 있어요. 한/영 키를 확인해 봐요.';
@@ -165,6 +214,8 @@ export function explain(error, knows = {}) {
     if (/for \+: 'int' and 'list'|for \+=: 'int' and 'list'/.test(message)) return '숫자에 리스트를 더할 수 없어요. 표의 한 줄은 리스트예요. 줄 안의 값을 하나씩 꺼내서 더하거나, sum( )에 한 줄을 넣어요.';
     if (/write\(\) argument must be str, not/.test(message)) return 'write( ) 안에는 글자만 넣어요. 숫자는 str( )로 글자로 바꾸거나, print( ..., file=파일) 로 써요.';
     if (/file name must be str/.test(message)) return 'open( ) 안의 파일 이름은 글자로 써요. 따옴표로 감싸요.';
+    // print("i") * i: print의 괄호를 먼저 닫고 바깥에서 계산했다. print가 돌려주는 None으로 계산하게 된다.
+    if (/NoneType/.test(message) && printClosedEarly(codeLines(text))) return 'print( )의 괄호가 먼저 닫혔어요. 계산은 print 괄호 안에서 해요. print("*" * 수) 처럼 닫는 괄호를 맨 끝에 써요.';
     if (/NoneType/.test(message)) return '값을 돌려주지 않는 함수의 결과(None)로 계산하려고 했어요. 함수 안에서 return으로 값을 돌려줘요.';
     if (/'str' object does not support item assignment/.test(message)) return '글자는 한 글자만 바꿀 수 없어요. 새 글자를 만들어서 이름표에 다시 넣어요.';
     if (/for -: 'str' and 'str'/.test(message)) return '글자에서 글자를 뺄 수는 없어요. 지우려면 replace( )로 빈 글자("")로 바꿔요.';
@@ -176,8 +227,19 @@ export function explain(error, knows = {}) {
     if (/indices must be integers.*'float'|slice indices must be integers/.test(message)) return '대괄호 안의 번호는 소수점이 없는 숫자여야 해요. 나눌 때는 몫(//)을 쓰고, 글자라면 int( )로 바꿔요.';
     const joined = /can only concatenate str \(not "(.+?)"\) to str/.exec(message);
     if (joined && !BUILTIN_TYPES.has(joined[1])) return '글자에 객체를 그대로 이을 수 없어요. 가.이름 처럼 점을 찍어서 안에 든 값을 꺼내 이어요.';
-    if (/can only concatenate str|unsupported operand type\(s\) for \+/.test(message)) return '글자와 숫자는 더하기(+)로 이을 수 없어요. 숫자로 계산하려면 int( )로, 글자로 이으려면 str( )로 바꿔요.';
-    if (/unsupported operand type\(s\) for [-/*%]|can't multiply sequence/.test(message)) return '글자로는 이 계산을 할 수 없어요. int( )로 숫자로 바꿔요.';
+    const plusMixed = /can only concatenate str|unsupported operand type\(s\) for \+/.test(message);
+    // str(분 + "분은"): 식 전체를 str( )로 감싸면 괄호 안에서 숫자와 글자를 먼저 더하다가 같은 오류가 난다.
+    if (plusMixed && wrapsJoin(codeLines(text))) return 'str( )로 식 전체를 감싸면, 괄호 안에서 숫자와 글자를 먼저 더하다가 오류가 나요. str( )은 숫자에만 붙여요. str(수) + "개" 처럼 써요.';
+    // print(가), (나 + "시간"): 오류는 뒤쪽 계산에서 나지만, 고쳐도 print는 앞의 것만 내보낸다. 함께 알려 준다.
+    const alsoPrint = printClosedEarly(codeLines(text)) ? ' print( )의 괄호도 중간에서 닫혔어요. 닫는 괄호는 맨 끝에 써요.' : '';
+    if (plusMixed) return `글자와 숫자는 더하기(+)로 이을 수 없어요. 숫자로 계산하려면 int( )로 바꾸고, 글자로 이으려면 숫자에만 str( )을 붙여요. str(수) + "개" 처럼 써요.${alsoPrint}`;
+    // "i" * "j": 이름표를 따옴표로 감싸면 이름표가 아니라 글자가 된다.
+    const quoted = /unsupported operand type\(s\) for [-/*%]|can't multiply sequence/.test(message) && knows.variables && quotedInCalc(codeLines(text));
+    if (quoted) {
+      const name = quoted[2] ?? quoted[4];
+      return `따옴표 안의 ${name}${hasBatchim(name) ? '은' : '는'} 이름표가 아니라 글자예요. 이름표에 든 값으로 계산하려면 따옴표를 빼요.`;
+    }
+    if (/unsupported operand type\(s\) for [-/*%]|can't multiply sequence/.test(message)) return `글자로는 이 계산을 할 수 없어요. int( )로 숫자로 바꿔요.${alsoPrint}`;
     if (/(list|string) indices must be integers/.test(message)) return '대괄호 안의 번호는 숫자여야 해요. 글자라면 int( )로 숫자로 바꿔요.';
     if (/object is not iterable/.test(message)) return 'for … in 뒤에는 리스트나 range( ), 글자를 써요. 숫자 하나는 차례로 돌 수 없어요. 숫자를 한 자리씩 돌려면 str( )로 글자로 바꿔요.';
     if (/object is not subscriptable/.test(message)) return '대괄호로 꺼낼 수 있는 것은 리스트와 글자예요. 숫자에는 쓸 수 없어요. 이름표에 무엇이 들어 있는지 봐요. input의 답을 int( )로 바꿨다면 글자가 아니라 숫자예요.';
@@ -252,6 +314,11 @@ export function explain(error, knows = {}) {
     const bad = /invalid literal for int\(\) with base 10: (.+)$/.exec(message);
     // 파일의 빈 줄을 숫자로 바꾸려던 경우: '' 또는 '\n'
     if (bad && /^'(\\n|\\r\\n|\s*)'$/.test(bad[1])) return '빈 줄은 숫자로 바꿀 수 없어요. 파일 끝에 빈 줄이 있는지 봐요. 빈 줄은 건너뛰게 해요.';
+    // int("i"): 이름표를 따옴표로 감쌌다. 그 글자 그대로 따옴표 안에 들어 있을 때만 그렇게 본다.
+    const word = bad && new RegExp(`^'(${NAME})'$`).exec(bad[1]);
+    if (word && knows.variables && new RegExp(`int\\s*\\(\\s*(["'])${word[1]}\\1\\s*\\)`).test(codeLines(text))) {
+      return `따옴표 안의 ${word[1]}${hasBatchim(word[1]) ? '은' : '는'} 이름표가 아니라 글자예요. 이름표에 든 값을 쓰려면 따옴표를 빼요.`;
+    }
     if (bad) return `${bad[1]}은(는) 숫자로 바꿀 수 없어요. int( ) 안에는 숫자로 된 글자만 넣어요.`;
     // 받는 이름표와 값의 개수가 다르다: "가, 나 = 1, 2, 3", "for 가, 나 in [(1, 2, 3)]:"
     const unpack = /(too many|not enough) values to unpack \(expected (\d+)(?:, got (\d+))?\)/.exec(message);

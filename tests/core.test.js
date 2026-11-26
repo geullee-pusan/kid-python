@@ -188,3 +188,26 @@ test('오류 설명: 첫 단원에서 나올 만한 실수', () => {
   assert.match(explain({ type: 'SyntaxError', message: "invalid character '×' (U+00D7)" }), /별표/);
   assert.match(explain({ type: 'ZeroDivisionError', message: 'division by zero' }), /0으로/);
 });
+
+test('오류 설명: 사용 기록에서 아이가 오래 막힌 실수', () => {
+  const at = (line) => `Traceback (most recent call last):\n  File "main.py", line 2, in <module>\n    ${line}\n    ~~~~~^~~~\n`;
+  const known = { variables: true, loops: true };
+  // str( )로 식 전체를 감쌌다: str(분 + "분은")
+  const plus = 'unsupported operand type(s) for +: \'int\' and \'str\'';
+  assert.match(explain({ type: 'TypeError', message: plus, text: at('print(str(분+"분은"), str((분//60)+"시간"))') }, known), /숫자에만 붙여요/);
+  assert.match(explain({ type: 'TypeError', message: plus, text: at('print(분 + "분은")') }, known), /숫자에만 str/);
+  assert.doesNotMatch(explain({ type: 'TypeError', message: plus, text: at('print(분 + "분은")') }, known), /식 전체/);
+  // print 괄호를 먼저 닫았다
+  assert.match(explain({ type: 'TypeError', message: "unsupported operand type(s) for *: 'NoneType' and 'int'", text: at('print("i")*i') }, known), /print\( \)의 괄호가 먼저/);
+  assert.match(explain({ type: 'SyntaxError', message: "unmatched ')'", text: '  File "main.py", line 2\n    print("i")*int(i))\n                     ^\n' }, known), /중간에서 닫혔어요/);
+  assert.equal(explain({ type: 'SyntaxError', message: "unmatched ')'", text: '  File "main.py", line 1\n    print(3))\n            ^\n' }, known), '닫는 괄호가 하나 더 많아요.');
+  assert.match(explain({ type: 'TypeError', message: "unsupported operand type(s) for //: 'str' and 'int'", text: at('print(str(분)+"분은"), (str(분)//60+"시간")') }, known), /괄호도 중간에서/);
+  // 이름표를 따옴표로 감쌌다
+  assert.match(explain({ type: 'TypeError', message: "can't multiply sequence by non-int of type 'str'", text: at('print("i"*"j")') }, known), /따옴표 안의 i는/);
+  assert.match(explain({ type: 'TypeError', message: "can't multiply sequence by non-int of type 'str'", text: at('print(str(i)*"j")') }, known), /따옴표 안의 j는/);
+  assert.match(explain({ type: 'ValueError', message: "invalid literal for int() with base 10: 'i'", text: at('print(i*int("i"))') }, known), /따옴표 안의 i는/);
+  // 한글 낱말은 정말 글자로 쓴 경우가 많아서 이름표라고 짐작하지 않는다
+  assert.doesNotMatch(explain({ type: 'ValueError', message: "invalid literal for int() with base 10: '시간'", text: at('print(int("시간"))') }, known), /따옴표 안의/);
+  // 변수를 배우기 전에는 이름표 이야기를 하지 않는다
+  assert.doesNotMatch(explain({ type: 'TypeError', message: "can't multiply sequence by non-int of type 'str'", text: at('print("i"*"j")') }), /이름표/);
+});
